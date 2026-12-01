@@ -1,0 +1,59 @@
+name: Sync sheet and deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull latest data from Google Sheet
+        env:
+          SHEET_URL: ${{ secrets.SHEET_URL }}
+        run: |
+          if [ -z "$SHEET_URL" ]; then echo "SHEET_URL secret not set, skipping sync"; exit 0; fi
+          curl -fsSL "$SHEET_URL" -o /tmp/avengers.json
+          if jq -e 'type == "array"' /tmp/avengers.json > /dev/null; then
+            jq '.' /tmp/avengers.json > data/avengers.json
+            echo "Synced $(jq length data/avengers.json) Avengers"
+          else
+            echo "Sheet did not return a JSON list, keeping old data"
+          fi
+
+      - name: Commit data snapshot
+        run: |
+          git config user.name "avengers-bot"
+          git config user.email "avengers-bot@users.noreply.github.com"
+          git add data/avengers.json
+          git diff --cached --quiet || (git commit -m "Sync Avengers from Google Sheet" && git push)
+
+      - name: Build site folder
+        run: |
+          mkdir _site
+          cp index.html .nojekyll _site/
+          cp -r data _site/data
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
